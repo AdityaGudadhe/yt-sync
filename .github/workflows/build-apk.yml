@@ -1,0 +1,87 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check secrets
+        id: secrets
+        env:
+          ANDROID_CLIENT_ID: ${{ secrets.ANDROID_CLIENT_ID }}
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_B64" ]; then
+            echo "::warning::DEBUG_KEYSTORE_B64 not set: using a throwaway signing key, so this APK can't update an earlier install."
+          fi
+          if [ -z "$ANDROID_CLIENT_ID" ]; then
+            echo "::warning::ANDROID_CLIENT_ID not set: building only to check the code. No APK is published."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android project around lib/
+        run: |
+          APP="$RUNNER_TEMP/app"
+          flutter create --org com.adityagudadhe --project-name ytsync --platforms android "$APP"
+          rm -rf "$APP/lib"
+          cp -r lib "$APP/lib"
+          cd "$APP"
+          flutter pub add flutter_appauth flutter_secure_storage http
+
+          G=android/app/build.gradle.kts
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = maxOf(23, flutter.minSdkVersion)/' "$G"
+          sed -i 's/^\(\s*\)defaultConfig {/&\n\1    manifestPlaceholders["appAuthRedirectScheme"] = "com.adityagudadhe.ytsync"/' "$G"
+          grep -q 'maxOf(23' "$G" || sed -i 's/^\(\s*\)defaultConfig {/&\n\1    minSdk = 23/' "$G"
+          grep -q appAuthRedirectScheme "$G"
+          sed -i 's/android:label="ytsync"/android:label="YT Sync"/' android/app/src/main/AndroidManifest.xml
+          grep -A10 'defaultConfig {' "$G"
+
+      - name: Install fixed signing key
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+          fi
+
+      - name: Analyze
+        run: cd "$RUNNER_TEMP/app" && flutter analyze --no-fatal-infos --no-fatal-warnings lib
+
+      - name: Build APK
+        env:
+          ANDROID_CLIENT_ID: ${{ secrets.ANDROID_CLIENT_ID }}
+        run: |
+          cd "$RUNNER_TEMP/app"
+          flutter build apk --release --dart-define=ANDROID_CLIENT_ID="$ANDROID_CLIENT_ID"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/yt-sync.apk"
+
+      - name: Publish release
+        if: steps.secrets.outputs.release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: YT Sync build ${{ github.run_number }}
+          files: yt-sync.apk
+          make_latest: true

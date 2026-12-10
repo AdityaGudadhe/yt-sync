@@ -19,6 +19,10 @@ class Auth {
 
   /// Opens Google sign-in with an account picker.
   static Future<SignInResult> signIn() async {
+    if (Config.clientId.isEmpty) {
+      throw Exception('No Google client ID was built into this app. '
+          'Add the ANDROID_CLIENT_ID secret on GitHub and rebuild.');
+    }
     final r = await _appAuth.authorizeAndExchangeCode(
       AuthorizationTokenRequest(
         Config.clientId,
