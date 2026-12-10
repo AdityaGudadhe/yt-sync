@@ -140,7 +140,7 @@ class SyncEngine {
       st.mirrors[key] = pid;
       await persist();
     }
-    final mirrorId = pid!;
+    final mirrorId = pid;
 
     final have = existing.map((e) => e.videoId).toSet();
     var added = 0;
